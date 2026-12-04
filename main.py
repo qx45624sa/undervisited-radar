@@ -8,8 +8,10 @@ Approach (fitted on the 12 public practice snapshots):
     inflate the level. The level used is min(fitted last-day value, last day).
   * Growth: the fitted log-slope, shrunk toward zero when few active days
     exist (a 2-day launch's slope is mostly noise) and capped for very
-    young games. The score extrapolates level * exp(slope * 18) and divides
-    by the daily run-rate the game still needs to reach 100k visits.
+    young games. The score integrates level * exp(slope * t) over the next
+    30 days and divides by the daily run-rate the game still needs to
+    reach 100k visits; the integral, not one horizon day, is what a fast
+    grower actually banks.
   * Quality: favorites share and session length are noisy staying-power
     signals; they multiply the score, capped so extremes cannot dominate.
   * Week kind: the platform drift of established games (visits >= 25k)
@@ -32,7 +34,7 @@ import sys
 # --- tuned constants (see README) ---
 DRIFT_EMPTY = 0.93      # established-game drift below this -> answer []
 PICK_THRESHOLD = 1.5    # minimum score to be picked
-GROWTH_HORIZON = 18.0   # days of fitted growth extrapolated
+GROWTH_DAYS = 30.0      # days the fitted growth is integrated over
 SLOPE_SHRINK = 6.0      # slope shrinkage vs active-day count
 YOUNG_DAYS = 5          # games this young get their slope capped
 YOUNG_SLOPE_CAP = 0.04
@@ -109,7 +111,16 @@ def game_score(game):
     need = (TARGET_VISITS - visits) / 30.0
     if need <= 0:
         return 0.0
-    value = level * math.exp(slope * GROWTH_HORIZON) / need
+    # Expected 30-day total if the fitted growth persists: the integral of
+    # level * exp(slope * t) over the next 30 days, not the level at one
+    # horizon day. For a fast grower the integral is far above any single
+    # day's value (slope 0.2: the 30-day average is ~67x level, the day-18
+    # value only ~37x), which is what the weakest practice weeks missed.
+    if abs(slope) < 1e-9:
+        growth = 1.0
+    else:
+        growth = (math.exp(GROWTH_DAYS * slope) - 1.0) / (GROWTH_DAYS * slope)
+    value = level * growth / need
     fav = game.get("favorites", 0)
     try:
         fav_ratio = float(fav) / float(visits) if visits else 0.0
@@ -123,9 +134,12 @@ def game_score(game):
     value *= min(quality, QUALITY_CAP)
     med = median(daily[-m:]) if m else 0.0
     if med > 0:
+        # A last day far above the game's own 14-day median is a one-day
+        # spike that fades within days, not a new level: damp it from 2.5x
+        # (the old 3.0x bar let clear spikes through nearly undamped).
         spike = last / med
-        if spike > 3.0:
-            value *= (3.0 / spike) ** 0.5
+        if spike > 2.5:
+            value *= (2.5 / spike) ** 0.5
     return value
 
 
